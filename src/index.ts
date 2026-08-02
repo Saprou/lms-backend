@@ -1,0 +1,66 @@
+import "dotenv/config";
+import express from "express";
+import cors from "cors";
+import cookieParser from "cookie-parser";
+import path from "path";
+
+import authRouter from "./routes/auth.js";
+import coursesRouter from "./routes/courses.js";
+import modulesRouter from "./routes/modules.js";
+import lessonsRouter from "./routes/lessons.js";
+import progressRouter from "./routes/progress.js";
+import quizzesRouter from "./routes/quizzes.js";
+import examsRouter from "./routes/exams.js";
+import messagesRouter from "./routes/messages.js";
+import calendarRouter from "./routes/calendar.js";
+import communityRouter from "./routes/community.js";
+import dashboardRouter from "./routes/dashboard.js";
+import usersRouter from "./routes/users.js";
+import uploadRouter from "./routes/upload.js";
+
+const app = express();
+const PORT = Number(process.env.PORT) || 4000;
+const FRONTEND_URLS = (
+  process.env.FRONTEND_URL ||
+  "http://localhost:3000,http://localhost:3001,http://localhost:3002"
+)
+  .split(",")
+  .map((s) => s.trim())
+  .filter(Boolean);
+
+app.use(
+  cors({
+    origin(origin, cb) {
+      // Dev-friendly: allow any localhost / 127.0.0.1 frontend port
+      const isLocalDev =
+        !origin ||
+        /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin);
+      if (isLocalDev || FRONTEND_URLS.includes(origin)) {
+        return cb(null, true);
+      }
+      return cb(null, false);
+    },
+    credentials: true,
+  })
+);
+app.use(express.json());
+app.use(cookieParser());
+app.use("/uploads", express.static(path.join(process.cwd(), "uploads")));
+
+app.use("/api/auth", authRouter);
+app.use("/api/courses", coursesRouter);
+app.use("/api/modules", modulesRouter);
+app.use("/api/lessons", lessonsRouter);
+app.use("/api/progress", progressRouter);
+app.use("/api/quizzes", quizzesRouter);
+app.use("/api/exams", examsRouter);
+app.use("/api/messages", messagesRouter);
+app.use("/api/calendar", calendarRouter);
+app.use("/api/community", communityRouter);
+app.use("/api/dashboard", dashboardRouter);
+app.use("/api/users", usersRouter);
+app.use("/api/upload", uploadRouter);
+
+app.listen(PORT, () => {
+  console.log(`LMS backend listening on http://localhost:${PORT}`);
+});
