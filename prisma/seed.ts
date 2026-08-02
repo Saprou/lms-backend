@@ -26,6 +26,7 @@ async function main() {
   await prisma.communityPost.deleteMany();
   await prisma.course.deleteMany();
   await prisma.user.deleteMany();
+  await prisma.level.deleteMany();
 
   const passwordHash = await bcrypt.hash("password123", 10);
 
@@ -39,6 +40,33 @@ async function main() {
       image: "https://i.pravatar.cc/150?u=mohamedelsayed",
     },
   });
+
+  const levels = await Promise.all([
+    prisma.level.create({
+      data: {
+        name: "مبتدئ",
+        description: "للطلاب الجدد الذين يبدأون أساسيات الفيزياء.",
+        order: 0,
+        createdById: instructor.id,
+      },
+    }),
+    prisma.level.create({
+      data: {
+        name: "متوسط",
+        description: "للطلاب الذين لديهم أساس ويحتاجون تعمقاً أكبر.",
+        order: 1,
+        createdById: instructor.id,
+      },
+    }),
+    prisma.level.create({
+      data: {
+        name: "متقدم",
+        description: "للطلاب المستعدين لمسائل وتطبيقات أكثر تقدماً.",
+        order: 2,
+        createdById: instructor.id,
+      },
+    }),
+  ]);
 
   const instructor2 = await prisma.user.create({
     data: {
@@ -57,6 +85,7 @@ async function main() {
       email: "student@lms.dev",
       passwordHash,
       role: Role.STUDENT,
+      levelId: levels[0].id,
       image: "https://i.pravatar.cc/150?u=student",
     },
   });
@@ -67,6 +96,7 @@ async function main() {
       email: "student2@lms.dev",
       passwordHash,
       role: Role.STUDENT,
+      levelId: levels[1].id,
       image: "https://i.pravatar.cc/150?u=student2",
     },
   });
@@ -82,6 +112,7 @@ async function main() {
         "https://images.unsplash.com/photo-1636466497217-26a8cbeaf0aa?w=1200&q=80",
       published: true,
       instructorId: instructor.id,
+      levelId: levels[0].id,
       modules: {
         create: [
           {

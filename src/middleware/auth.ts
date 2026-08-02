@@ -9,6 +9,8 @@ export interface AuthUser {
   email: string;
   role: Role;
   image: string | null;
+  levelId?: string | null;
+  level?: { id: string; name: string } | null;
 }
 
 declare global {
@@ -40,7 +42,15 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
     const payload = jwt.verify(token, JWT_SECRET) as { id: string };
     const user = await prisma.user.findUnique({
       where: { id: payload.id },
-      select: { id: true, name: true, email: true, role: true, image: true },
+      select: {
+        id: true,
+        name: true,
+        email: true,
+        role: true,
+        image: true,
+        levelId: true,
+        level: { select: { id: true, name: true } },
+      },
     });
     if (!user) {
       return res.status(401).json({ error: "Unauthorized" });
@@ -65,7 +75,15 @@ export function optionalAuth(req: Request, res: Response, next: NextFunction) {
     }
     const user = await prisma.user.findUnique({
       where: { id: decoded.id as string },
-      select: { id: true, name: true, email: true, role: true, image: true },
+      select: {
+        id: true,
+        name: true,
+        email: true,
+        role: true,
+        image: true,
+        levelId: true,
+        level: { select: { id: true, name: true } },
+      },
     });
     if (user) req.user = user;
     next();

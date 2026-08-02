@@ -5,9 +5,13 @@
   "scripts": {
     "dev": "tsx watch src/index.ts",
     "start": "tsx src/index.ts",
+    "db:setup": "docker compose up -d && npm run db:push && npm run db:seed",
+    "db:up": "docker compose up -d",
+    "db:down": "docker compose down",
     "db:push": "prisma db push",
     "db:seed": "tsx prisma/seed.ts",
-    "db:generate": "prisma generate"
+    "db:generate": "prisma generate",
+    "db:remigrate": "prisma db push --force-reset --accept-data-loss --skip-generate && prisma generate && npm run db:seed"
   },
   "prisma": {
     "seed": "tsx prisma/seed.ts"

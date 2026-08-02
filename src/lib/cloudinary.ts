@@ -32,7 +32,11 @@ export async function uploadBuffer(
       { folder: `lms/${folder}`, resource_type: resourceType },
       (error, result) => {
         if (error || !result) {
-          reject(error || new Error("Upload failed"));
+          const message =
+            typeof error === "object" && error && "message" in error
+              ? String((error as { message: unknown }).message)
+              : "Cloudinary upload failed";
+          reject(new Error(message));
           return;
         }
         resolve({ url: result.secure_url, publicId: result.public_id });

@@ -37,6 +37,8 @@ model User {
   role          Role      @default(STUDENT)
   image         String?
   bio           String?   @db.Text
+  levelId       String?
+  level         Level?    @relation(fields: [levelId], references: [id], onDelete: SetNull)
   createdAt     DateTime  @default(now())
   updatedAt     DateTime  @updatedAt
 
@@ -50,6 +52,25 @@ model User {
   calendarEvents CalendarEvent[]
   communityPosts CommunityPost[]
   communityReplies CommunityReply[]
+  levelsCreated Level[]            @relation("LevelCreator")
+
+  @@index([levelId])
+}
+
+model Level {
+  id          String   @id @default(cuid())
+  name        String
+  description String?  @db.Text
+  order       Int      @default(0)
+  createdById String
+  createdBy   User     @relation("LevelCreator", fields: [createdById], references: [id], onDelete: Cascade)
+  users       User[]
+  courses     Course[]
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([createdById])
+  @@index([order])
 }
 
 model Course {
@@ -60,6 +81,8 @@ model Course {
   published   Boolean  @default(false)
   instructorId String
   instructor  User     @relation("InstructorCourses", fields: [instructorId], references: [id], onDelete: Cascade)
+  levelId     String?
+  level       Level?   @relation(fields: [levelId], references: [id], onDelete: SetNull)
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 
@@ -69,6 +92,7 @@ model Course {
   calendarEvents CalendarEvent[]
 
   @@index([instructorId])
+  @@index([levelId])
 }
 
 model Module {

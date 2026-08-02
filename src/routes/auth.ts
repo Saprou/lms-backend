@@ -11,12 +11,17 @@ const signupSchema = z.object({
   name: z.string().min(2),
   email: z.string().email(),
   password: z.string().min(6),
-  role: z.enum(["STUDENT", "INSTRUCTOR"]).default("STUDENT"),
+  levelId: z.string().min(1),
 });
 
 router.post("/signup", async (req, res) => {
   try {
     const data = signupSchema.parse(req.body);
+
+    const level = await prisma.level.findUnique({ where: { id: data.levelId } });
+    if (!level) {
+      return res.status(400).json({ error: "Invalid level" });
+    }
 
     const exists = await prisma.user.findUnique({
       where: { email: data.email.toLowerCase() },
@@ -31,9 +36,18 @@ router.post("/signup", async (req, res) => {
         name: data.name,
         email: data.email.toLowerCase(),
         passwordHash,
-        role: data.role as Role,
+        role: Role.STUDENT,
+        levelId: data.levelId,
       },
-      select: { id: true, name: true, email: true, role: true },
+      select: {
+        id: true,
+        name: true,
+        email: true,
+        role: true,
+        image: true,
+        levelId: true,
+        level: { select: { id: true, name: true } },
+      },
     });
 
     return res.status(201).json({ user });
@@ -56,6 +70,7 @@ router.post("/login", async (req, res) => {
 
     const user = await prisma.user.findUnique({
       where: { email: data.email.toLowerCase() },
+      include: { level: { select: { id: true, name: true } } },
     });
     if (!user) {
       return res.status(401).json({ error: "Invalid credentials" });
@@ -72,6 +87,8 @@ router.post("/login", async (req, res) => {
       email: user.email,
       role: user.role,
       image: user.image,
+      levelId: user.levelId,
+      level: user.level,
     };
     const token = signToken(authUser);
 
@@ -84,8 +101,23 @@ router.post("/login", async (req, res) => {
   }
 });
 
-router.get("/me", requireAuth, (req, res) => {
-  return res.json({ user: req.user });
+router.get("/me", requireAuth, async (req, res) => {
+  const user = await prisma.user.findUnique({
+    where: { id: req.user!.id },
+    select: {
+      id: true,
+      name: true,
+      email: true,
+      role: true,
+      image: true,
+      levelId: true,
+      level: { select: { id: true, name: true } },
+    },
+  });
+  if (!user) {
+    return res.status(401).json({ error: "Unauthorized" });
+  }
+  return res.json({ user });
 });
 
 export default router;
