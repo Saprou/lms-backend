@@ -2,11 +2,18 @@ import { Router } from "express";
 import { z } from "zod";
 import { prisma } from "../lib/db.js";
 import { requireAuth } from "../middleware/auth.js";
+import {
+  createNotifications,
+  getActiveUserIds,
+  getCourseAudienceIds,
+} from "../lib/notifications.js";
+import { paginationMeta, parsePagination } from "../lib/pagination.js";
 
 const router = Router();
 
 router.get("/", requireAuth, async (req, res) => {
   const userId = req.user!.id;
+  const { page, limit, skip } = parsePagination(req.query, { limit: 20 });
 
   const enrollments = await prisma.enrollment.findMany({
     where: { userId },
@@ -22,23 +29,33 @@ router.get("/", requireAuth, async (req, res) => {
 
   const relevantCourseIds = [...new Set([...enrolledCourseIds, ...taughtCourseIds])];
 
-  const events = await prisma.calendarEvent.findMany({
-    where: {
-      OR: [
-        { createdById: userId },
-        ...(relevantCourseIds.length
-          ? [{ courseId: { in: relevantCourseIds } }]
-          : []),
-      ],
-    },
-    include: {
-      course: { select: { id: true, title: true } },
-      createdBy: { select: { id: true, name: true } },
-    },
-    orderBy: { startsAt: "asc" },
-  });
+  const where = {
+    OR: [
+      { createdById: userId },
+      ...(relevantCourseIds.length
+        ? [{ courseId: { in: relevantCourseIds } }]
+        : []),
+    ],
+  };
 
-  return res.json({ events });
+  const [total, events] = await Promise.all([
+    prisma.calendarEvent.count({ where }),
+    prisma.calendarEvent.findMany({
+      where,
+      include: {
+        course: { select: { id: true, title: true } },
+        createdBy: { select: { id: true, name: true } },
+      },
+      orderBy: { startsAt: "asc" },
+      skip,
+      take: limit,
+    }),
+  ]);
+
+  return res.json({
+    events,
+    pagination: paginationMeta(total, page, limit),
+  });
 });
 
 const createSchema = z.object({
@@ -85,6 +102,19 @@ router.post("/", requireAuth, async (req, res) => {
         course: { select: { id: true, title: true } },
         createdBy: { select: { id: true, name: true } },
       },
+    });
+
+    const audience = data.courseId
+      ? await getCourseAudienceIds(data.courseId, req.user!.id)
+      : await getActiveUserIds(req.user!.id);
+
+    await createNotifications({
+      userIds: audience,
+      type: "CALENDAR",
+      title: "New calendar event",
+      body: event.title,
+      href: `/calendar`,
+      excludeUserId: req.user!.id,
     });
 
     return res.status(201).json({ event });

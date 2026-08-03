@@ -17,6 +17,7 @@ import communityRouter from "./routes/community.js";
 import dashboardRouter from "./routes/dashboard.js";
 import usersRouter from "./routes/users.js";
 import uploadRouter from "./routes/upload.js";
+import notificationsRouter from "./routes/notifications.js";
 import levelsRouter from "./routes/levels.js";
 
 const app = express();
@@ -61,6 +62,7 @@ app.use("/api/community", communityRouter);
 app.use("/api/dashboard", dashboardRouter);
 app.use("/api/users", usersRouter);
 app.use("/api/upload", uploadRouter);
+app.use("/api/notifications", notificationsRouter);
 app.use("/api/levels", levelsRouter);
 
 app.listen(PORT, () => {

@@ -2,19 +2,34 @@ import { Router } from "express";
 import { z } from "zod";
 import { prisma } from "../lib/db.js";
 import { requireAuth } from "../middleware/auth.js";
+import {
+  createNotifications,
+  getActiveUserIds,
+} from "../lib/notifications.js";
+import { paginationMeta, parsePagination } from "../lib/pagination.js";
 
 const router = Router();
 
-router.get("/", requireAuth, async (_req, res) => {
-  const posts = await prisma.communityPost.findMany({
-    include: {
-      author: { select: { id: true, name: true, image: true, role: true } },
-      _count: { select: { replies: true } },
-    },
-    orderBy: { createdAt: "desc" },
-  });
+router.get("/", requireAuth, async (req, res) => {
+  const { page, limit, skip } = parsePagination(req.query, { limit: 12 });
 
-  return res.json({ posts });
+  const [total, posts] = await Promise.all([
+    prisma.communityPost.count(),
+    prisma.communityPost.findMany({
+      include: {
+        author: { select: { id: true, name: true, image: true, role: true } },
+        _count: { select: { replies: true } },
+      },
+      orderBy: { createdAt: "desc" },
+      skip,
+      take: limit,
+    }),
+  ]);
+
+  return res.json({
+    posts,
+    pagination: paginationMeta(total, page, limit),
+  });
 });
 
 const createSchema = z.object({
@@ -36,6 +51,16 @@ router.post("/", requireAuth, async (req, res) => {
         author: { select: { id: true, name: true, image: true, role: true } },
         _count: { select: { replies: true } },
       },
+    });
+
+    const audience = await getActiveUserIds(req.user!.id);
+    await createNotifications({
+      userIds: audience,
+      type: "COMMUNITY",
+      title: "New community post",
+      body: `${req.user!.name}: ${data.title}`,
+      href: `/community`,
+      excludeUserId: req.user!.id,
     });
 
     return res.status(201).json({ post });
@@ -94,6 +119,17 @@ router.post("/:postId", requireAuth, async (req, res) => {
         author: { select: { id: true, name: true, image: true, role: true } },
       },
     });
+
+    if (post.authorId !== req.user!.id) {
+      await createNotifications({
+        userIds: [post.authorId],
+        type: "COMMUNITY",
+        title: "New reply on your post",
+        body: `${req.user!.name} replied to "${post.title}"`,
+        href: `/community`,
+        excludeUserId: req.user!.id,
+      });
+    }
 
     return res.status(201).json({ reply });
   } catch (error) {

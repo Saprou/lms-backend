@@ -3,13 +3,37 @@ import bcrypt from "bcryptjs";
 import { z } from "zod";
 import { prisma } from "../lib/db.js";
 import { Role } from "@prisma/client";
-import { requireAuth, signToken } from "../middleware/auth.js";
+import { requireAuthAllowPending, signToken } from "../middleware/auth.js";
 
 const router = Router();
+
+/** Keep digits only so +20 1xx and 01xx can match consistently. */
+export function normalizePhone(input: string): string {
+  const digits = input.replace(/\D/g, "");
+  // Convert Egypt international 20xxxxxxxxxx → 0xxxxxxxxxx
+  if (digits.startsWith("20") && digits.length >= 12) {
+    return `0${digits.slice(2)}`;
+  }
+  return digits;
+}
+
+function looksLikeEmail(value: string) {
+  return value.includes("@");
+}
+
+const phoneSchema = z
+  .string()
+  .min(8, "Phone number is required")
+  .max(20)
+  .transform(normalizePhone)
+  .refine((v) => /^\d{8,15}$/.test(v), {
+    message: "Enter a valid mobile phone number",
+  });
 
 const signupSchema = z.object({
   name: z.string().min(2),
   email: z.string().email(),
+  phone: phoneSchema,
   password: z.string().min(6),
   levelId: z.string().min(1),
 });
@@ -23,11 +47,18 @@ router.post("/signup", async (req, res) => {
       return res.status(400).json({ error: "Invalid level" });
     }
 
-    const exists = await prisma.user.findUnique({
+    const emailExists = await prisma.user.findUnique({
       where: { email: data.email.toLowerCase() },
     });
-    if (exists) {
+    if (emailExists) {
       return res.status(400).json({ error: "Email already registered" });
+    }
+
+    const phoneExists = await prisma.user.findUnique({
+      where: { phone: data.phone },
+    });
+    if (phoneExists) {
+      return res.status(400).json({ error: "Phone number already registered" });
     }
 
     const passwordHash = await bcrypt.hash(data.password, 10);
@@ -35,22 +66,31 @@ router.post("/signup", async (req, res) => {
       data: {
         name: data.name,
         email: data.email.toLowerCase(),
+        phone: data.phone,
         passwordHash,
         role: Role.STUDENT,
+        approved: false,
+        blocked: false,
         levelId: data.levelId,
       },
       select: {
         id: true,
         name: true,
         email: true,
+        phone: true,
         role: true,
+        approved: true,
+        blocked: true,
         image: true,
         levelId: true,
         level: { select: { id: true, name: true } },
       },
     });
 
-    return res.status(201).json({ user });
+    return res.status(201).json({
+      user,
+      message: "Account created. Waiting for instructor approval.",
+    });
   } catch (error) {
     if (error instanceof z.ZodError) {
       return res.status(400).json({ error: error.issues });
@@ -60,18 +100,31 @@ router.post("/signup", async (req, res) => {
 });
 
 const loginSchema = z.object({
-  email: z.string().email(),
+  /** Email or mobile phone */
+  identifier: z.string().min(3),
   password: z.string().min(1),
 });
 
 router.post("/login", async (req, res) => {
   try {
-    const data = loginSchema.parse(req.body);
+    // Back-compat: accept { email } from older clients as identifier
+    const body = {
+      identifier: req.body.identifier ?? req.body.email,
+      password: req.body.password,
+    };
+    const data = loginSchema.parse(body);
+    const raw = data.identifier.trim();
 
-    const user = await prisma.user.findUnique({
-      where: { email: data.email.toLowerCase() },
-      include: { level: { select: { id: true, name: true } } },
-    });
+    const user = looksLikeEmail(raw)
+      ? await prisma.user.findUnique({
+          where: { email: raw.toLowerCase() },
+          include: { level: { select: { id: true, name: true } } },
+        })
+      : await prisma.user.findUnique({
+          where: { phone: normalizePhone(raw) },
+          include: { level: { select: { id: true, name: true } } },
+        });
+
     if (!user) {
       return res.status(401).json({ error: "Invalid credentials" });
     }
@@ -85,7 +138,10 @@ router.post("/login", async (req, res) => {
       id: user.id,
       name: user.name,
       email: user.email,
+      phone: user.phone,
       role: user.role,
+      approved: user.approved,
+      blocked: user.blocked,
       image: user.image,
       levelId: user.levelId,
       level: user.level,
@@ -101,14 +157,17 @@ router.post("/login", async (req, res) => {
   }
 });
 
-router.get("/me", requireAuth, async (req, res) => {
+router.get("/me", requireAuthAllowPending, async (req, res) => {
   const user = await prisma.user.findUnique({
     where: { id: req.user!.id },
     select: {
       id: true,
       name: true,
       email: true,
+      phone: true,
       role: true,
+      approved: true,
+      blocked: true,
       image: true,
       levelId: true,
       level: { select: { id: true, name: true } },

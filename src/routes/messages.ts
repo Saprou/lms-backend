@@ -2,6 +2,8 @@ import { Router } from "express";
 import { z } from "zod";
 import { prisma } from "../lib/db.js";
 import { requireAuth } from "../middleware/auth.js";
+import { createNotifications } from "../lib/notifications.js";
+import { paginationMeta, parsePagination } from "../lib/pagination.js";
 
 const router = Router();
 
@@ -32,28 +34,38 @@ async function findOneToOneConversation(userId: string, recipientId: string) {
 }
 
 router.get("/", requireAuth, async (req, res) => {
-  const memberships = await prisma.conversationMember.findMany({
-    where: { userId: req.user!.id },
-    include: {
-      conversation: {
-        include: {
-          members: {
-            include: {
-              user: { select: { id: true, name: true, image: true, role: true } },
+  const { page, limit, skip } = parsePagination(req.query, { limit: 20 });
+  const where = { userId: req.user!.id };
+
+  const [total, memberships] = await Promise.all([
+    prisma.conversationMember.count({ where }),
+    prisma.conversationMember.findMany({
+      where,
+      include: {
+        conversation: {
+          include: {
+            members: {
+              include: {
+                user: {
+                  select: { id: true, name: true, image: true, role: true },
+                },
+              },
             },
-          },
-          messages: {
-            orderBy: { createdAt: "desc" },
-            take: 1,
-            include: {
-              sender: { select: { id: true, name: true, image: true } },
+            messages: {
+              orderBy: { createdAt: "desc" },
+              take: 1,
+              include: {
+                sender: { select: { id: true, name: true, image: true } },
+              },
             },
           },
         },
       },
-    },
-    orderBy: { conversation: { updatedAt: "desc" } },
-  });
+      orderBy: { conversation: { updatedAt: "desc" } },
+      skip,
+      take: limit,
+    }),
+  ]);
 
   const conversations = memberships.map((m) => ({
     id: m.conversation.id,
@@ -62,7 +74,10 @@ router.get("/", requireAuth, async (req, res) => {
     lastMessage: m.conversation.messages[0] ?? null,
   }));
 
-  return res.json({ conversations });
+  return res.json({
+    conversations,
+    pagination: paginationMeta(total, page, limit),
+  });
 });
 
 router.post("/", requireAuth, async (req, res) => {
@@ -110,6 +125,15 @@ router.post("/", requireAuth, async (req, res) => {
       data: { updatedAt: new Date() },
     });
 
+    await createNotifications({
+      userIds: [recipientId],
+      type: "MESSAGE",
+      title: "New message",
+      body: `${req.user!.name}: ${body.slice(0, 120)}`,
+      href: `/messages`,
+      excludeUserId: req.user!.id,
+    });
+
     const conversation = await prisma.conversation.findUnique({
       where: { id: conversationId },
       include: {
@@ -140,21 +164,32 @@ async function requireMember(conversationId: string, userId: string) {
 
 router.get("/:conversationId", requireAuth, async (req, res) => {
   const { conversationId } = req.params;
+  const { page, limit, skip } = parsePagination(req.query, { limit: 50 });
 
   const member = await requireMember(conversationId, req.user!.id);
   if (!member) {
     return res.status(403).json({ error: "Forbidden" });
   }
 
-  const messages = await prisma.message.findMany({
-    where: { conversationId },
-    orderBy: { createdAt: "asc" },
-    include: {
-      sender: { select: { id: true, name: true, image: true } },
-    },
-  });
+  const where = { conversationId };
+  const [total, newestFirst] = await Promise.all([
+    prisma.message.count({ where }),
+    prisma.message.findMany({
+      where,
+      orderBy: { createdAt: "desc" },
+      include: {
+        sender: { select: { id: true, name: true, image: true } },
+      },
+      skip,
+      take: limit,
+    }),
+  ]);
 
-  return res.json({ messages });
+  // Page 1 = most recent chunk; reverse for chronological display.
+  return res.json({
+    messages: newestFirst.reverse(),
+    pagination: paginationMeta(total, page, limit),
+  });
 });
 
 const replySchema = z.object({
@@ -185,6 +220,23 @@ router.post("/:conversationId", requireAuth, async (req, res) => {
     await prisma.conversation.update({
       where: { id: conversationId },
       data: { updatedAt: new Date() },
+    });
+
+    const others = await prisma.conversationMember.findMany({
+      where: {
+        conversationId,
+        userId: { not: req.user!.id },
+      },
+      select: { userId: true },
+    });
+
+    await createNotifications({
+      userIds: others.map((o) => o.userId),
+      type: "MESSAGE",
+      title: "New message",
+      body: `${req.user!.name}: ${body.slice(0, 120)}`,
+      href: `/messages`,
+      excludeUserId: req.user!.id,
     });
 
     return res.status(201).json({ message });

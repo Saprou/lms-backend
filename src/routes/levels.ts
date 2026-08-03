@@ -2,21 +2,39 @@ import { Router } from "express";
 import { z } from "zod";
 import { prisma } from "../lib/db.js";
 import { requireAuth, requireRole } from "../middleware/auth.js";
+import { paginationMeta, parsePagination } from "../lib/pagination.js";
 
 const router = Router();
 
-/** Public list for signup (active levels only) */
-router.get("/", async (_req, res) => {
-  const levels = await prisma.level.findMany({
-    orderBy: [{ order: "asc" }, { name: "asc" }],
-    select: {
-      id: true,
-      name: true,
-      description: true,
-      order: true,
-    },
+/** Public list for signup (active levels only). Pass `page` to paginate. */
+router.get("/", async (req, res) => {
+  const orderBy = [{ order: "asc" as const }, { name: "asc" as const }];
+  const select = {
+    id: true,
+    name: true,
+    description: true,
+    order: true,
+  };
+
+  // Forms (signup, course/exam create) omit `page` and get the full list.
+  if (req.query.page === undefined) {
+    const levels = await prisma.level.findMany({ orderBy, select });
+    return res.json({
+      levels,
+      pagination: paginationMeta(levels.length, 1, Math.max(levels.length, 1)),
+    });
+  }
+
+  const { page, limit, skip } = parsePagination(req.query, { limit: 20 });
+  const [total, levels] = await Promise.all([
+    prisma.level.count(),
+    prisma.level.findMany({ orderBy, select, skip, take: limit }),
+  ]);
+
+  return res.json({
+    levels,
+    pagination: paginationMeta(total, page, limit),
   });
-  return res.json({ levels });
 });
 
 const createSchema = z.object({

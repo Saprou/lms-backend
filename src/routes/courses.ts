@@ -1,26 +1,93 @@
 import { Router } from "express";
+import { Role } from "@prisma/client";
 import { z } from "zod";
 import { prisma } from "../lib/db.js";
-import { requireAuth, requireRole } from "../middleware/auth.js";
+import { optionalAuth, requireAuth, requireRole } from "../middleware/auth.js";
+import {
+  createNotifications,
+  getActiveStudentIdsByLevel,
+} from "../lib/notifications.js";
+import { paginationMeta, parsePagination } from "../lib/pagination.js";
 
 const router = Router();
 
-router.get("/", async (_req, res) => {
-  const courses = await prisma.course.findMany({
-    where: { published: true },
-    include: {
-      instructor: { select: { id: true, name: true, image: true, bio: true } },
-      level: { select: { id: true, name: true } },
-      _count: { select: { enrollments: true, modules: true } },
-      modules: {
-        include: {
-          lessons: { select: { id: true, durationMin: true } },
-        },
-      },
-    },
-    orderBy: { createdAt: "desc" },
+type DbClient = {
+  user: typeof prisma.user;
+  enrollment: typeof prisma.enrollment;
+};
+
+/** Enroll every student in the given level into the course (idempotent). */
+async function enrollStudentsInLevel(
+  courseId: string,
+  levelId: string,
+  db: DbClient = prisma
+) {
+  const students = await db.user.findMany({
+    where: { role: Role.STUDENT, approved: true, blocked: false, levelId },
+    select: { id: true },
   });
-  return res.json({ courses });
+
+  if (students.length === 0) return 0;
+
+  const result = await db.enrollment.createMany({
+    data: students.map((student) => ({
+      userId: student.id,
+      courseId,
+    })),
+    skipDuplicates: true,
+  });
+
+  return result.count;
+}
+
+router.get("/", optionalAuth, async (req, res) => {
+  const user = req.user;
+  const { page, limit, skip } = parsePagination(req.query, { limit: 12 });
+
+  // Students only see courses for their own level.
+  // Instructors see every published course (and their own unpublished ones).
+  const where =
+    user?.role === Role.STUDENT
+      ? {
+          published: true,
+          levelId: user.levelId ?? "__none__",
+        }
+      : user?.role === Role.INSTRUCTOR
+        ? {
+            OR: [
+              { published: true },
+              { instructorId: user.id },
+            ],
+          }
+        : { published: true };
+
+  const [total, courses] = await Promise.all([
+    prisma.course.count({ where }),
+    prisma.course.findMany({
+      where,
+      include: {
+        instructor: { select: { id: true, name: true, image: true, bio: true } },
+        level: { select: { id: true, name: true } },
+        _count: { select: { enrollments: true, modules: true } },
+        modules: {
+          include: {
+            lessons: { select: { id: true, durationMin: true } },
+          },
+        },
+        ...(user?.role === Role.STUDENT
+          ? { enrollments: { where: { userId: user.id }, select: { id: true } } }
+          : {}),
+      },
+      orderBy: { createdAt: "desc" },
+      skip,
+      take: limit,
+    }),
+  ]);
+
+  return res.json({
+    courses,
+    pagination: paginationMeta(total, page, limit),
+  });
 });
 
 const createSchema = z.object({
@@ -40,19 +107,36 @@ router.post("/", requireAuth, requireRole("INSTRUCTOR"), async (req, res) => {
       return res.status(400).json({ error: "Invalid level" });
     }
 
-    const course = await prisma.course.create({
-      data: {
-        title: data.title,
-        description: data.description,
-        coverUrl: data.coverUrl || null,
-        published: data.published ?? false,
-        instructorId: req.user!.id,
-        levelId: data.levelId,
-      },
-      include: {
-        level: { select: { id: true, name: true } },
-      },
+    const course = await prisma.$transaction(async (tx) => {
+      const created = await tx.course.create({
+        data: {
+          title: data.title,
+          description: data.description,
+          coverUrl: data.coverUrl || null,
+          published: data.published ?? false,
+          instructorId: req.user!.id,
+          levelId: data.levelId,
+        },
+        include: {
+          level: { select: { id: true, name: true } },
+        },
+      });
+
+      await enrollStudentsInLevel(created.id, data.levelId, tx);
+
+      return created;
     });
+
+    const studentIds = await getActiveStudentIdsByLevel(data.levelId);
+    await createNotifications({
+      userIds: studentIds,
+      type: "COURSE",
+      title: "New course available",
+      body: `"${course.title}" was added for your level.`,
+      href: `/courses/${course.id}`,
+      excludeUserId: req.user!.id,
+    });
+
     return res.status(201).json({ course });
   } catch (error) {
     if (error instanceof z.ZodError) {
@@ -103,10 +187,33 @@ router.get("/:courseId", requireAuth, async (req, res) => {
   }
 
   const isInstructor = course.instructorId === userId;
-  const isEnrolled = course.enrollments.length > 0;
+  let isEnrolled = course.enrollments.length > 0;
+  const isStudent = req.user!.role === Role.STUDENT;
+  const sameLevel =
+    Boolean(course.levelId) && course.levelId === req.user!.levelId;
 
   if (!course.published && !isInstructor) {
     return res.status(404).json({ error: "Not found" });
+  }
+
+  // Students can only open courses for their own level
+  if (isStudent && !sameLevel && !isInstructor) {
+    return res.status(404).json({ error: "Not found" });
+  }
+
+  // Same-level students are assigned automatically; ensure enrollment exists
+  if (isStudent && sameLevel && !isEnrolled && course.levelId) {
+    await prisma.enrollment.createMany({
+      data: [{ userId, courseId }],
+      skipDuplicates: true,
+    });
+    const enrollment = await prisma.enrollment.findUnique({
+      where: { userId_courseId: { userId, courseId } },
+    });
+    if (enrollment) {
+      course.enrollments = [enrollment];
+      isEnrolled = true;
+    }
   }
 
   const canAccessContent = isInstructor || isEnrolled;
@@ -161,10 +268,19 @@ router.patch("/:courseId", requireAuth, async (req, res) => {
       }
     }
 
-    const updated = await prisma.course.update({
-      where: { id: courseId },
-      data,
-      include: { level: { select: { id: true, name: true } } },
+    const updated = await prisma.$transaction(async (tx) => {
+      const next = await tx.course.update({
+        where: { id: courseId },
+        data,
+        include: { level: { select: { id: true, name: true } } },
+      });
+
+      const levelId = next.levelId;
+      if (levelId && (data.levelId || data.published === true)) {
+        await enrollStudentsInLevel(courseId, levelId, tx);
+      }
+
+      return next;
     });
     return res.json({ course: updated });
   } catch (error) {
@@ -176,7 +292,7 @@ router.patch("/:courseId", requireAuth, async (req, res) => {
 });
 
 router.post("/:courseId/enroll", requireAuth, async (req, res) => {
-  if (req.user!.role === "INSTRUCTOR") {
+  if (req.user!.role === Role.INSTRUCTOR) {
     return res.status(403).json({
       error: "Instructors cannot enroll in courses",
     });
@@ -187,6 +303,12 @@ router.post("/:courseId/enroll", requireAuth, async (req, res) => {
   const course = await prisma.course.findUnique({ where: { id: courseId } });
   if (!course || !course.published) {
     return res.status(404).json({ error: "Not found" });
+  }
+
+  if (!course.levelId || course.levelId !== req.user!.levelId) {
+    return res.status(403).json({
+      error: "Only students in the same level can enroll in this course",
+    });
   }
 
   const existing = await prisma.enrollment.findUnique({

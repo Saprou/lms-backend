@@ -33,8 +33,11 @@ model User {
   id            String    @id @default(cuid())
   name          String
   email         String    @unique
+  phone         String?   @unique
   passwordHash  String
   role          Role      @default(STUDENT)
+  approved      Boolean   @default(false)
+  blocked       Boolean   @default(false)
   image         String?
   bio           String?   @db.Text
   levelId       String?
@@ -43,6 +46,7 @@ model User {
   updatedAt     DateTime  @updatedAt
 
   coursesTaught Course[]           @relation("InstructorCourses")
+  examsCreated  Exam[]             @relation("InstructorExams")
   enrollments   Enrollment[]
   progress      LessonProgress[]
   quizAttempts  QuizAttempt[]
@@ -53,8 +57,11 @@ model User {
   communityPosts CommunityPost[]
   communityReplies CommunityReply[]
   levelsCreated Level[]            @relation("LevelCreator")
+  notifications Notification[]
 
   @@index([levelId])
+  @@index([approved])
+  @@index([blocked])
 }
 
 model Level {
@@ -66,6 +73,7 @@ model Level {
   createdBy   User     @relation("LevelCreator", fields: [createdById], references: [id], onDelete: Cascade)
   users       User[]
   courses     Course[]
+  exams       Exam[]
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 
@@ -216,21 +224,27 @@ model QuizAttempt {
 }
 
 model Exam {
-  id          String   @id @default(cuid())
-  title       String
-  description String?  @db.Text
-  passage     String?  @db.Text
-  courseId    String
-  course      Course   @relation(fields: [courseId], references: [id], onDelete: Cascade)
-  durationMin Int      @default(60)
-  opensAt     DateTime?
-  closesAt    DateTime?
-  questions   ExamQuestion[]
-  attempts    ExamAttempt[]
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
+  id           String   @id @default(cuid())
+  title        String
+  description  String?  @db.Text
+  passage      String?  @db.Text
+  courseId     String?
+  course       Course?  @relation(fields: [courseId], references: [id], onDelete: SetNull)
+  levelId      String
+  level        Level    @relation(fields: [levelId], references: [id], onDelete: Cascade)
+  instructorId String
+  instructor   User     @relation("InstructorExams", fields: [instructorId], references: [id], onDelete: Cascade)
+  durationMin  Int      @default(60)
+  opensAt      DateTime?
+  closesAt     DateTime?
+  questions    ExamQuestion[]
+  attempts     ExamAttempt[]
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
 
   @@index([courseId])
+  @@index([levelId])
+  @@index([instructorId])
 }
 
 model ExamQuestion {
@@ -364,4 +378,28 @@ model CommunityReply {
 
   @@index([postId])
   @@index([authorId])
+}
+
+enum NotificationType {
+  COURSE
+  EXAM
+  MESSAGE
+  COMMUNITY
+  CALENDAR
+  GRADE
+}
+
+model Notification {
+  id        String           @id @default(cuid())
+  userId    String
+  user      User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type      NotificationType
+  title     String
+  body      String?          @db.Text
+  href      String?
+  readAt    DateTime?
+  createdAt DateTime         @default(now())
+
+  @@index([userId, createdAt])
+  @@index([userId, readAt])
 }

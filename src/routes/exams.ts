@@ -1,7 +1,13 @@
 import { Router } from "express";
+import { Role } from "@prisma/client";
 import { z } from "zod";
 import { prisma } from "../lib/db.js";
 import { requireAuth, requireRole } from "../middleware/auth.js";
+import {
+  createNotifications,
+  getActiveStudentIdsByLevel,
+} from "../lib/notifications.js";
+import { paginationMeta, parsePagination } from "../lib/pagination.js";
 
 const router = Router();
 
@@ -35,11 +41,12 @@ function stripExamQuestions(exam: {
   }));
 }
 
-async function getExamForStudent(examId: string, userId: string) {
+async function getExamForStudent(examId: string, userId: string, levelId?: string | null) {
   const exam = await prisma.exam.findUnique({
     where: { id: examId },
     include: {
       course: true,
+      level: { select: { id: true, name: true } },
       questions: {
         orderBy: { order: "asc" },
         include: { options: true },
@@ -47,14 +54,7 @@ async function getExamForStudent(examId: string, userId: string) {
     },
   });
   if (!exam) return null;
-
-  const enrolled = await prisma.enrollment.findUnique({
-    where: {
-      userId_courseId: { userId, courseId: exam.courseId },
-    },
-  });
-  if (!enrolled) return null;
-
+  if (!levelId || exam.levelId !== levelId) return null;
   return exam;
 }
 
@@ -71,7 +71,8 @@ const questionSchema = z.object({
 });
 
 const createSchema = z.object({
-  courseId: z.string(),
+  levelId: z.string().min(1),
+  courseId: z.string().min(1).optional().nullable(),
   title: z.string().min(1),
   description: z.string().optional(),
   passage: z.string().optional(),
@@ -82,31 +83,69 @@ const createSchema = z.object({
 });
 
 router.get("/", requireAuth, async (req, res) => {
-  const isInstructor = req.user!.role === "INSTRUCTOR";
+  const isInstructor = req.user!.role === Role.INSTRUCTOR;
+  const { page, limit, skip } = parsePagination(req.query, { limit: 12 });
 
-  const exams = await prisma.exam.findMany({
-    where: isInstructor
-      ? { course: { instructorId: req.user!.id } }
-      : { course: { enrollments: { some: { userId: req.user!.id } } } },
-    include: {
-      course: { select: { id: true, title: true } },
-      _count: { select: { questions: true, attempts: true } },
-    },
-    orderBy: { opensAt: "asc" },
+  const where = isInstructor
+    ? { instructorId: req.user!.id }
+    : { levelId: req.user!.levelId ?? "__none__" };
+
+  const [total, exams] = await Promise.all([
+    prisma.exam.count({ where }),
+    prisma.exam.findMany({
+      where,
+      include: {
+        course: { select: { id: true, title: true } },
+        level: { select: { id: true, name: true } },
+        _count: { select: { questions: true, attempts: true } },
+        ...(!isInstructor
+          ? {
+              attempts: {
+                where: { userId: req.user!.id },
+                orderBy: { startedAt: "desc" as const },
+                take: 1,
+                select: {
+                  id: true,
+                  status: true,
+                  score: true,
+                  maxScore: true,
+                },
+              },
+            }
+          : {}),
+      },
+      orderBy: { opensAt: "asc" },
+      skip,
+      take: limit,
+    }),
+  ]);
+
+  return res.json({
+    exams,
+    pagination: paginationMeta(total, page, limit),
   });
-
-  return res.json({ exams });
 });
 
 router.post("/", requireAuth, requireRole("INSTRUCTOR"), async (req, res) => {
   try {
     const data = createSchema.parse(req.body);
 
-    const course = await prisma.course.findUnique({
-      where: { id: data.courseId },
-    });
-    if (!course || course.instructorId !== req.user!.id) {
-      return res.status(403).json({ error: "Forbidden" });
+    const level = await prisma.level.findUnique({ where: { id: data.levelId } });
+    if (!level) {
+      return res.status(400).json({ error: "Invalid level" });
+    }
+
+    let courseId: string | null = data.courseId ?? null;
+    if (courseId) {
+      const course = await prisma.course.findUnique({ where: { id: courseId } });
+      if (!course || course.instructorId !== req.user!.id) {
+        return res.status(403).json({ error: "Forbidden" });
+      }
+      if (course.levelId && course.levelId !== data.levelId) {
+        return res.status(400).json({
+          error: "Selected course does not belong to the chosen level",
+        });
+      }
     }
 
     for (const q of data.questions) {
@@ -119,7 +158,9 @@ router.post("/", requireAuth, requireRole("INSTRUCTOR"), async (req, res) => {
 
     const exam = await prisma.exam.create({
       data: {
-        courseId: data.courseId,
+        levelId: data.levelId,
+        courseId,
+        instructorId: req.user!.id,
         title: data.title,
         description: data.description ?? null,
         passage: data.passage ?? null,
@@ -145,11 +186,23 @@ router.post("/", requireAuth, requireRole("INSTRUCTOR"), async (req, res) => {
         },
       },
       include: {
+        level: { select: { id: true, name: true } },
+        course: { select: { id: true, title: true } },
         questions: {
           orderBy: { order: "asc" },
           include: { options: true },
         },
       },
+    });
+
+    const studentIds = await getActiveStudentIdsByLevel(data.levelId);
+    await createNotifications({
+      userIds: studentIds,
+      type: "EXAM",
+      title: "New exam available",
+      body: `"${exam.title}" was published for your level.`,
+      href: `/exams/${exam.id}`,
+      excludeUserId: req.user!.id,
     });
 
     return res.status(201).json({ exam });
@@ -158,6 +211,46 @@ router.post("/", requireAuth, requireRole("INSTRUCTOR"), async (req, res) => {
       return res.status(400).json({ error: error.issues });
     }
     return res.status(500).json({ error: "Failed to create exam" });
+  }
+});
+
+router.get("/attempts/:attemptId", requireAuth, requireRole("INSTRUCTOR"), async (req, res) => {
+  try {
+    const { attemptId } = req.params;
+
+    const attempt = await prisma.examAttempt.findUnique({
+      where: { id: attemptId },
+      include: {
+        user: { select: { id: true, name: true, email: true } },
+        exam: {
+          select: {
+            id: true,
+            title: true,
+            courseId: true,
+            instructorId: true,
+            questions: {
+              orderBy: { order: "asc" },
+              select: { id: true, points: true, type: true, prompt: true },
+            },
+          },
+        },
+        answers: {
+          include: {
+            question: {
+              select: { id: true, prompt: true, type: true, points: true },
+            },
+          },
+        },
+      },
+    });
+
+    if (!attempt || attempt.exam.instructorId !== req.user!.id) {
+      return res.status(403).json({ error: "Forbidden" });
+    }
+
+    return res.json({ attempt });
+  } catch {
+    return res.status(500).json({ error: "Failed to load attempt" });
   }
 });
 
@@ -179,12 +272,12 @@ router.patch("/attempts/:attemptId/grade", requireAuth, requireRole("INSTRUCTOR"
     const attempt = await prisma.examAttempt.findUnique({
       where: { id: attemptId },
       include: {
-        exam: { include: { course: true, questions: true } },
+        exam: { include: { questions: true } },
         answers: true,
       },
     });
 
-    if (!attempt || attempt.exam.course.instructorId !== req.user!.id) {
+    if (!attempt || attempt.exam.instructorId !== req.user!.id) {
       return res.status(403).json({ error: "Forbidden" });
     }
 
@@ -230,6 +323,15 @@ router.patch("/attempts/:attemptId/grade", requireAuth, requireRole("INSTRUCTOR"
         },
       });
 
+      await createNotifications({
+        userIds: [attempt.userId],
+        type: "GRADE",
+        title: "Exam grade released",
+        body: `Your grade for "${attempt.exam.title}" is ready: ${score}/${maxScore}.`,
+        href: `/exams/${attempt.examId}`,
+        excludeUserId: req.user!.id,
+      });
+
       return res.json({ attempt: released, score, maxScore });
     }
 
@@ -238,7 +340,9 @@ router.patch("/attempts/:attemptId/grade", requireAuth, requireRole("INSTRUCTOR"
       include: {
         answers: {
           include: {
-            question: { select: { id: true, prompt: true, type: true, points: true } },
+            question: {
+              select: { id: true, prompt: true, type: true, points: true },
+            },
           },
         },
       },
@@ -259,7 +363,8 @@ router.get("/:examId", requireAuth, async (req, res) => {
   const exam = await prisma.exam.findUnique({
     where: { id: examId },
     include: {
-      course: { select: { id: true, title: true, instructorId: true } },
+      course: { select: { id: true, title: true } },
+      level: { select: { id: true, name: true } },
       questions: {
         orderBy: { order: "asc" },
         include: { options: true },
@@ -271,15 +376,10 @@ router.get("/:examId", requireAuth, async (req, res) => {
     return res.status(404).json({ error: "Not found" });
   }
 
-  const isInstructor = exam.course.instructorId === req.user!.id;
+  const isInstructor = exam.instructorId === req.user!.id;
 
   if (!isInstructor) {
-    const enrolled = await prisma.enrollment.findUnique({
-      where: {
-        userId_courseId: { userId: req.user!.id, courseId: exam.courseId },
-      },
-    });
-    if (!enrolled) {
+    if (req.user!.role !== Role.STUDENT || req.user!.levelId !== exam.levelId) {
       return res.status(403).json({ error: "Forbidden" });
     }
   }
@@ -298,12 +398,22 @@ router.get("/:examId", requireAuth, async (req, res) => {
 
   const payload = isInstructor ? exam : stripExamCorrect(exam);
 
-  return res.json({ exam: payload, attempts });
+  return res.json({
+    exam: {
+      ...payload,
+      instructorId: exam.instructorId,
+    },
+    attempts,
+  });
 });
 
 router.post("/:examId/attempt", requireAuth, async (req, res) => {
   const { examId } = req.params;
-  const exam = await getExamForStudent(examId, req.user!.id);
+  const exam = await getExamForStudent(
+    examId,
+    req.user!.id,
+    req.user!.levelId
+  );
   if (!exam) {
     return res.status(404).json({ error: "Not found" });
   }
@@ -465,6 +575,15 @@ router.put("/:examId/attempt", requireAuth, async (req, res) => {
       maxScore,
     },
     include: { answers: true },
+  });
+
+  await createNotifications({
+    userIds: [attempt.exam.instructorId],
+    type: "EXAM",
+    title: "Exam submitted",
+    body: `${req.user!.name} submitted "${attempt.exam.title}".`,
+    href: `/exams/attempts/${attempt.id}/grade`,
+    excludeUserId: req.user!.id,
   });
 
   return res.json({ attempt: submitted, score, maxScore });

@@ -27,7 +27,7 @@ router.get("/", requireAuth, async (req, res) => {
     const attemptsNeedingGrading = await prisma.examAttempt.findMany({
       where: {
         status: "SUBMITTED",
-        exam: { course: { instructorId: userId } },
+        exam: { instructorId: userId },
       },
       include: {
         user: { select: { id: true, name: true, email: true } },
@@ -70,11 +70,12 @@ router.get("/", requireAuth, async (req, res) => {
     });
 
     const upcomingExams = await prisma.exam.findMany({
-      where: { course: { instructorId: userId } },
+      where: { instructorId: userId },
       orderBy: { opensAt: "asc" },
       take: 5,
       include: {
         course: { select: { id: true, title: true } },
+        level: { select: { id: true, name: true } },
         _count: { select: { attempts: true } },
       },
     });
@@ -141,13 +142,14 @@ router.get("/", requireAuth, async (req, res) => {
   const now = new Date();
   const upcomingExams = await prisma.exam.findMany({
     where: {
-      course: { enrollments: { some: { userId } } },
+      levelId: req.user!.levelId ?? "__none__",
       OR: [{ closesAt: null }, { closesAt: { gte: now } }],
     },
     orderBy: { opensAt: "asc" },
     take: 10,
     include: {
       course: { select: { id: true, title: true } },
+      level: { select: { id: true, name: true } },
       attempts: {
         where: { userId },
         select: { id: true, status: true, score: true, maxScore: true },

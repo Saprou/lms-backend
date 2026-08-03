@@ -4,6 +4,7 @@ import bcrypt from "bcryptjs";
 const prisma = new PrismaClient();
 
 async function main() {
+  await prisma.notification.deleteMany();
   await prisma.examAnswer.deleteMany();
   await prisma.examAttempt.deleteMany();
   await prisma.examOption.deleteMany();
@@ -30,12 +31,29 @@ async function main() {
 
   const passwordHash = await bcrypt.hash("password123", 10);
 
+  const firstNames = [
+    "أحمد", "محمد", "محمود", "علي", "حسن", "يوسف", "كريم", "عمر", "إبراهيم", "خالد",
+    "سارة", "نور", "مريم", "فاطمة", "هدى", "ياسمين", "دينا", "رنيم", "لينا", "منى",
+    "تامر", "هاني", "وليد", "سامي", "باسم", "رامي", "فادي", "نادر", "زياد", "آدم",
+  ];
+  const lastNames = [
+    "محمود", "علي", "حسن", "إبراهيم", "عبدالله", "سيد", "فهمي", "كامل", "رضا", "عادل",
+    "الشريف", "نجيب", "فتحي", "سامي", "منصور", "حسين", "جمال", "صالح", "يوسف", "أنور",
+  ];
+
+  function studentName(i: number) {
+    const first = firstNames[i % firstNames.length];
+    const last = lastNames[Math.floor(i / firstNames.length) % lastNames.length];
+    return `${first} ${last}`;
+  }
+
   const instructor = await prisma.user.create({
     data: {
       name: "محمد السيد",
       email: "mohamedelsayed@gmail.com",
       passwordHash,
       role: Role.INSTRUCTOR,
+      approved: true,
       bio: "معلّم فيزياء حاصل على ماجستير في الفيزياء التطبيقية، متخصص في الميكانيكا والكهرباء.",
       image: "https://i.pravatar.cc/150?u=mohamedelsayed",
     },
@@ -74,6 +92,7 @@ async function main() {
       email: "instructor@lms.dev",
       passwordHash,
       role: Role.INSTRUCTOR,
+      approved: true,
       bio: "حساب معلّم تجريبي للمنصة.",
       image: "https://i.pravatar.cc/150?u=instructor",
     },
@@ -83,8 +102,10 @@ async function main() {
     data: {
       name: "أحمد محمود",
       email: "student@lms.dev",
+      phone: "01000000001",
       passwordHash,
       role: Role.STUDENT,
+      approved: true,
       levelId: levels[0].id,
       image: "https://i.pravatar.cc/150?u=student",
     },
@@ -94,11 +115,36 @@ async function main() {
     data: {
       name: "سارة علي",
       email: "student2@lms.dev",
+      phone: "01000000002",
       passwordHash,
       role: Role.STUDENT,
+      approved: true,
       levelId: levels[1].id,
       image: "https://i.pravatar.cc/150?u=student2",
     },
+  });
+
+  // 98 more students → 100 total, spread across the 3 levels
+  const bulkStudents = Array.from({ length: 98 }, (_, i) => {
+    const n = i + 3; // phones/emails start after the two demos
+    return {
+      name: studentName(i),
+      email: `student${String(n).padStart(3, "0")}@lms.dev`,
+      phone: `010${String(10000000 + n).slice(-8)}`,
+      passwordHash,
+      role: Role.STUDENT,
+      approved: true,
+      blocked: false,
+      levelId: levels[i % levels.length].id,
+      image: `https://i.pravatar.cc/150?u=student${n}`,
+    };
+  });
+
+  await prisma.user.createMany({ data: bulkStudents });
+
+  const allStudents = await prisma.user.findMany({
+    where: { role: Role.STUDENT },
+    select: { id: true, levelId: true, email: true },
   });
 
   void instructor2;
@@ -270,8 +316,13 @@ async function main() {
     },
   });
 
-  await prisma.enrollment.create({
-    data: { userId: student.id, courseId: course.id },
+  const level0Students = allStudents.filter((s) => s.levelId === levels[0].id);
+  await prisma.enrollment.createMany({
+    data: level0Students.map((s) => ({
+      userId: s.id,
+      courseId: course.id,
+    })),
+    skipDuplicates: true,
   });
 
   await prisma.lessonProgress.create({
@@ -295,6 +346,8 @@ async function main() {
       passage:
         "ينص قانون نيوتن الثاني على أن محصلة القوى المؤثرة على جسم تساوي حاصل ضرب كتلته في تسارعه (F = ma). كلما زادت الكتلة قل التسارع لنفس القوة، وكلما زادت القوة زاد التسارع لنفس الكتلة. يُستخدم هذا القانون لحل مسائل الحركة تحت تأثير قوى ثابتة مثل الجاذبية والاحتكاك.",
       courseId: course.id,
+      levelId: levels[0].id,
+      instructorId: instructor.id,
       durationMin: 30,
       opensAt,
       closesAt,
@@ -392,8 +445,11 @@ async function main() {
   console.log("Seed complete:");
   console.log("  mohamedelsayed@gmail.com / password123  (instructor)");
   console.log("  instructor@lms.dev / password123        (instructor)");
-  console.log("  student@lms.dev / password123           (student)");
-  console.log("  student2@lms.dev / password123          (student)");
+  console.log("  student@lms.dev / password123           (student, level 1)");
+  console.log("  student2@lms.dev / password123          (student, level 2)");
+  console.log(`  + ${bulkStudents.length} bulk students (student003@lms.dev … student100@lms.dev)`);
+  console.log(`  Total students: ${allStudents.length}`);
+  console.log("  Bulk password: password123");
 }
 
 main()
