@@ -9,16 +9,22 @@ const router = Router();
 /** Public list for signup (active levels only). Pass `page` to paginate. */
 router.get("/", async (req, res) => {
   const orderBy = [{ order: "asc" as const }, { name: "asc" as const }];
-  const select = {
-    id: true,
-    name: true,
-    description: true,
-    order: true,
+  const include = {
+    _count: { select: { users: true } },
   };
 
   // Forms (signup, course/exam create) omit `page` and get the full list.
   if (req.query.page === undefined) {
-    const levels = await prisma.level.findMany({ orderBy, select });
+    const levels = await prisma.level.findMany({
+      orderBy,
+      select: {
+        id: true,
+        name: true,
+        description: true,
+        order: true,
+        ...include,
+      },
+    });
     return res.json({
       levels,
       pagination: paginationMeta(levels.length, 1, Math.max(levels.length, 1)),
@@ -28,7 +34,18 @@ router.get("/", async (req, res) => {
   const { page, limit, skip } = parsePagination(req.query, { limit: 20 });
   const [total, levels] = await Promise.all([
     prisma.level.count(),
-    prisma.level.findMany({ orderBy, select, skip, take: limit }),
+    prisma.level.findMany({
+      orderBy,
+      select: {
+        id: true,
+        name: true,
+        description: true,
+        order: true,
+        ...include,
+      },
+      skip,
+      take: limit,
+    }),
   ]);
 
   return res.json({
