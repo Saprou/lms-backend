@@ -4,7 +4,7 @@ import cors from "cors";
 import cookieParser from "cookie-parser";
 import path from "path";
 
-import { createLogger } from "./lib/logger.js";
+import { createLogger, getLogFilePath } from "./lib/logger.js";
 import authRouter from "./routes/auth.js";
 import coursesRouter from "./routes/courses.js";
 import modulesRouter from "./routes/modules.js";
@@ -83,5 +83,5 @@ app.use("/api/video-access", videoAccessRouter);
 app.use("/api/webhooks/cloudinary", cloudinaryWebhooksRouter);
 
 app.listen(PORT, () => {
-  log.info("backend listening", { port: PORT });
+  log.info("backend listening", { port: PORT, logFile: getLogFilePath() });
 });

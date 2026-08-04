@@ -22,6 +22,8 @@ prisma/*.db
 prisma/*.db-journal
 
 # logs / misc
+logs/**
+!logs/.gitkeep
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*

@@ -1,3 +1,6 @@
+import { appendFileSync, existsSync, mkdirSync } from "fs";
+import path from "path";
+
 type LogLevel = "debug" | "info" | "warn" | "error";
 
 type LogMeta = Record<string, unknown>;
@@ -12,6 +15,29 @@ const LEVEL_ORDER: Record<LogLevel, number> = {
 const minLevel: LogLevel =
   (process.env.LOG_LEVEL as LogLevel | undefined) ??
   (process.env.NODE_ENV === "production" ? "info" : "debug");
+
+/** Directory for log files (relative to cwd or absolute). Default: logs/ */
+const logDir = path.resolve(
+  process.cwd(),
+  process.env.LOG_DIR?.trim() || "logs"
+);
+
+/** Primary log file name. Default: app.log */
+const logFileName = process.env.LOG_FILE?.trim() || "app.log";
+const logFilePath = path.join(logDir, logFileName);
+
+/** Also mirror to console unless LOG_TO_CONSOLE=false */
+const mirrorConsole = process.env.LOG_TO_CONSOLE !== "false";
+
+let dirReady = false;
+
+function ensureLogDir() {
+  if (dirReady) return;
+  if (!existsSync(logDir)) {
+    mkdirSync(logDir, { recursive: true });
+  }
+  dirReady = true;
+}
 
 function shouldLog(level: LogLevel) {
   return LEVEL_ORDER[level] >= LEVEL_ORDER[minLevel];
@@ -29,6 +55,25 @@ function serializeError(err: unknown): LogMeta {
   return { errMessage: String(err) };
 }
 
+function writeToFile(line: string) {
+  try {
+    ensureLogDir();
+    appendFileSync(logFilePath, line + "\n", "utf8");
+  } catch (err) {
+    // Last-resort: never throw from the logger
+    console.error(
+      JSON.stringify({
+        ts: new Date().toISOString(),
+        level: "error",
+        scope: "logger",
+        message: "failed to write log file",
+        logFilePath,
+        errMessage: err instanceof Error ? err.message : String(err),
+      })
+    );
+  }
+}
+
 function write(level: LogLevel, scope: string, message: string, meta?: LogMeta) {
   if (!shouldLog(level)) return;
 
@@ -41,12 +86,16 @@ function write(level: LogLevel, scope: string, message: string, meta?: LogMeta) 
   };
 
   const line = JSON.stringify(entry);
-  if (level === "error") {
-    console.error(line);
-  } else if (level === "warn") {
-    console.warn(line);
-  } else {
-    console.log(line);
+  writeToFile(line);
+
+  if (mirrorConsole) {
+    if (level === "error") {
+      console.error(line);
+    } else if (level === "warn") {
+      console.warn(line);
+    } else {
+      console.log(line);
+    }
   }
 }
 
@@ -58,7 +107,15 @@ export type Logger = {
   child: (extraScope: string) => Logger;
 };
 
-/** Structured JSON logger. Set LOG_LEVEL=debug|info|warn|error (default: debug in dev). */
+/** Absolute path of the active log file (for diagnostics). */
+export function getLogFilePath() {
+  return logFilePath;
+}
+
+/**
+ * Structured JSON logger → `logs/app.log` (JSON lines) + console by default.
+ * Env: LOG_LEVEL, LOG_DIR, LOG_FILE, LOG_TO_CONSOLE=false
+ */
 export function createLogger(scope: string): Logger {
   return {
     debug(message, meta) {
