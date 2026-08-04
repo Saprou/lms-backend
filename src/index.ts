@@ -19,6 +19,8 @@ import usersRouter from "./routes/users.js";
 import uploadRouter from "./routes/upload.js";
 import notificationsRouter from "./routes/notifications.js";
 import levelsRouter from "./routes/levels.js";
+import videoAccessRouter from "./routes/video-access.js";
+import cloudinaryWebhooksRouter from "./routes/cloudinary-webhooks.js";
 
 const app = express();
 const PORT = Number(process.env.PORT) || 4000;
@@ -47,6 +49,17 @@ app.use(
 );
 app.use(express.json());
 app.use(cookieParser());
+app.set("trust proxy", 1);
+// Block direct public access to uploaded videos — playback must go through signed/stream URLs.
+app.use("/uploads", (req, res, next) => {
+  if (
+    req.path.toLowerCase().includes("/videos/") ||
+    /\.(mp4|webm|mov|m4v|mkv)$/i.test(req.path)
+  ) {
+    return res.status(403).json({ error: "Forbidden" });
+  }
+  next();
+});
 app.use("/uploads", express.static(path.join(process.cwd(), "uploads")));
 
 app.use("/api/auth", authRouter);
@@ -64,6 +77,8 @@ app.use("/api/users", usersRouter);
 app.use("/api/upload", uploadRouter);
 app.use("/api/notifications", notificationsRouter);
 app.use("/api/levels", levelsRouter);
+app.use("/api/video-access", videoAccessRouter);
+app.use("/api/webhooks/cloudinary", cloudinaryWebhooksRouter);
 
 app.listen(PORT, () => {
   console.log(`LMS backend listening on http://localhost:${PORT}`);

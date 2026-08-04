@@ -18,6 +18,8 @@ const blockSchema = z.object({
   type: z.enum(["VIDEO", "IMAGE", "TEXT"]),
   content: z.string(),
   mediaUrl: z.string().nullable().optional(),
+  mediaPublicId: z.string().nullable().optional(),
+  streamingStatus: z.enum(["NONE", "PENDING", "READY", "FAILED"]).optional(),
   order: z.number().int().min(0).optional(),
 });
 
@@ -55,12 +57,21 @@ router.post("/:moduleId/lessons", requireAuth, async (req, res) => {
         moduleId,
         blocks: data.blocks?.length
           ? {
-              create: data.blocks.map((b, i) => ({
-                type: b.type,
-                content: b.content,
-                mediaUrl: b.mediaUrl ?? null,
-                order: b.order ?? i,
-              })),
+              create: data.blocks.map((b, i) => {
+                const isVideo = b.type === "VIDEO";
+                const publicId = isVideo ? (b.mediaPublicId ?? null) : null;
+                return {
+                  type: b.type,
+                  content: b.content,
+                  mediaUrl: b.mediaUrl ?? null,
+                  mediaPublicId: publicId,
+                  streamingStatus: isVideo
+                    ? b.streamingStatus ??
+                      (publicId ? ("PENDING" as const) : ("NONE" as const))
+                    : ("NONE" as const),
+                  order: b.order ?? i,
+                };
+              }),
             }
           : undefined,
       },

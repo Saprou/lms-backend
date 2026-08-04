@@ -218,7 +218,8 @@ router.get("/:courseId", requireAuth, async (req, res) => {
 
   const canAccessContent = isInstructor || isEnrolled;
 
-  // Hide media URLs unless the user is enrolled or the instructor
+  // Hide media URLs unless the user is enrolled or the instructor.
+  // VIDEO blocks never expose permanent URLs / public_ids to students.
   const safeCourse = {
     ...course,
     canAccessContent,
@@ -227,14 +228,55 @@ router.get("/:courseId", requireAuth, async (req, res) => {
       lessons: mod.lessons.map((lesson) => ({
         ...lesson,
         blocks: canAccessContent
-          ? lesson.blocks
+          ? lesson.blocks.map((block) => {
+              const streamingStatus =
+                block.type === "VIDEO"
+                  ? (block as { streamingStatus?: string }).streamingStatus ??
+                    "NONE"
+                  : undefined;
+              if (block.type !== "VIDEO") {
+                const {
+                  mediaPublicId: _pid,
+                  streamingResult: _sr,
+                  ...rest
+                } = block as typeof block & {
+                  mediaPublicId?: string | null;
+                  streamingResult?: string | null;
+                };
+                return rest;
+              }
+              const hasSecureVideo = !!(
+                (block as { mediaPublicId?: string | null }).mediaPublicId ||
+                (block.mediaUrl && block.mediaUrl.includes("/uploads/"))
+              );
+              if (isInstructor) {
+                const {
+                  mediaPublicId: _pid,
+                  streamingResult: _sr,
+                  ...rest
+                } = block as typeof block & {
+                  mediaPublicId?: string | null;
+                  streamingResult?: string | null;
+                };
+                return { ...rest, hasSecureVideo, streamingStatus };
+              }
+              return {
+                ...block,
+                mediaUrl: null,
+                mediaPublicId: undefined,
+                streamingResult: undefined,
+                hasSecureVideo,
+                streamingStatus,
+              };
+            })
           : lesson.blocks.map((block) => ({
               ...block,
               mediaUrl: null,
-              content:
-                block.type === "TEXT"
-                  ? block.content
-                  : "",
+              mediaPublicId: undefined,
+              streamingResult: undefined,
+              content: block.type === "TEXT" ? block.content : "",
+              hasSecureVideo: false,
+              streamingStatus: "NONE",
             })),
         quizzes: canAccessContent ? lesson.quizzes : [],
       })),

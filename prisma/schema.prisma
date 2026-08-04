@@ -29,6 +29,14 @@ enum ExamAttemptStatus {
   RELEASED
 }
 
+/// Cloudinary ABR (HLS/DASH) eager-transcoding state for a VIDEO block.
+enum StreamingStatus {
+  NONE
+  PENDING
+  READY
+  FAILED
+}
+
 model User {
   id            String    @id @default(cuid())
   name          String
@@ -58,6 +66,7 @@ model User {
   communityReplies CommunityReply[]
   levelsCreated Level[]            @relation("LevelCreator")
   notifications Notification[]
+  videoAccessLogs VideoAccessLog[]
 
   @@index([levelId])
   @@index([approved])
@@ -133,17 +142,47 @@ model Lesson {
 }
 
 model LessonBlock {
-  id        String    @id @default(cuid())
-  type      BlockType
-  content   String    @db.Text
-  mediaUrl  String?
-  order     Int       @default(0)
-  lessonId  String
-  lesson    Lesson    @relation(fields: [lessonId], references: [id], onDelete: Cascade)
-  createdAt DateTime  @default(now())
-  updatedAt DateTime  @updatedAt
+  id             String    @id @default(cuid())
+  type           BlockType
+  content        String    @db.Text
+  /// Permanent URL — never returned to students for VIDEO blocks; used for images/local fallback.
+  mediaUrl       String?
+  /// Cloudinary public_id for authenticated video delivery. Never exposed to clients.
+  mediaPublicId  String?
+  /// ABR eager-transcoding status (HLS m3u8 + DASH mpd via streaming_profile:auto).
+  streamingStatus StreamingStatus @default(NONE)
+  /// Raw eager notification / last error detail for debugging.
+  streamingResult String?  @db.Text
+  streamingReadyAt DateTime?
+  order          Int       @default(0)
+  lessonId       String
+  lesson         Lesson    @relation(fields: [lessonId], references: [id], onDelete: Cascade)
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
 
   @@index([lessonId])
+  @@index([mediaPublicId])
+  @@index([streamingStatus])
+}
+
+/// Audit log for every signed video-URL issuance. Suspicious = 3+ distinct IPs in 10 minutes.
+model VideoAccessLog {
+  id         String   @id @default(cuid())
+  userId     String
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  lessonId   String
+  courseId   String
+  blockId    String?
+  ipAddress  String
+  userAgent  String?  @db.Text
+  suspicious Boolean  @default(false)
+  createdAt  DateTime @default(now())
+
+  @@index([userId, createdAt])
+  @@index([courseId, createdAt])
+  @@index([lessonId, createdAt])
+  @@index([suspicious, createdAt])
+  @@index([ipAddress, createdAt])
 }
 
 model Enrollment {

@@ -214,6 +214,120 @@ router.post("/", requireAuth, requireRole("INSTRUCTOR"), async (req, res) => {
   }
 });
 
+const updateSchema = createSchema.extend({
+  questions: z.array(questionSchema).min(1).optional(),
+});
+
+router.patch("/:examId", requireAuth, requireRole("INSTRUCTOR"), async (req, res) => {
+  try {
+    const { examId } = req.params;
+    const data = updateSchema.parse(req.body);
+
+    const existing = await prisma.exam.findUnique({
+      where: { id: examId },
+      select: { id: true, instructorId: true, _count: { select: { attempts: true } } },
+    });
+    if (!existing) {
+      return res.status(404).json({ error: "Not found" });
+    }
+    if (existing.instructorId !== req.user!.id) {
+      return res.status(403).json({ error: "Forbidden" });
+    }
+
+    const level = await prisma.level.findUnique({ where: { id: data.levelId } });
+    if (!level) {
+      return res.status(400).json({ error: "Invalid level" });
+    }
+
+    let courseId: string | null = data.courseId ?? null;
+    if (courseId) {
+      const course = await prisma.course.findUnique({ where: { id: courseId } });
+      if (!course || course.instructorId !== req.user!.id) {
+        return res.status(403).json({ error: "Forbidden" });
+      }
+      if (course.levelId && course.levelId !== data.levelId) {
+        return res.status(400).json({
+          error: "Selected course does not belong to the chosen level",
+        });
+      }
+    }
+
+    const replacingQuestions = data.questions !== undefined;
+    if (replacingQuestions && existing._count.attempts > 0) {
+      return res.status(400).json({
+        error:
+          "Cannot change questions after students have started attempts. Update schedule and details only.",
+      });
+    }
+
+    if (replacingQuestions) {
+      for (const q of data.questions!) {
+        if (q.type === "MCQ" && (!q.options || q.options.length < 2)) {
+          return res.status(400).json({
+            error: "MCQ questions require at least 2 options",
+          });
+        }
+      }
+    }
+
+    const exam = await prisma.$transaction(async (tx) => {
+      if (replacingQuestions) {
+        await tx.examQuestion.deleteMany({ where: { examId } });
+      }
+
+      return tx.exam.update({
+        where: { id: examId },
+        data: {
+          levelId: data.levelId,
+          courseId,
+          title: data.title,
+          description: data.description ?? null,
+          passage: data.passage ?? null,
+          durationMin: data.durationMin,
+          opensAt: data.opensAt ? new Date(data.opensAt) : null,
+          closesAt: data.closesAt ? new Date(data.closesAt) : null,
+          ...(replacingQuestions
+            ? {
+                questions: {
+                  create: data.questions!.map((q, qi) => ({
+                    prompt: q.prompt,
+                    type: q.type,
+                    points: q.points,
+                    order: qi,
+                    options:
+                      q.type === "MCQ" && q.options
+                        ? {
+                            create: q.options.map((o) => ({
+                              text: o.text,
+                              isCorrect: o.isCorrect,
+                            })),
+                          }
+                        : undefined,
+                  })),
+                },
+              }
+            : {}),
+        },
+        include: {
+          level: { select: { id: true, name: true } },
+          course: { select: { id: true, title: true } },
+          questions: {
+            orderBy: { order: "asc" },
+            include: { options: true },
+          },
+        },
+      });
+    });
+
+    return res.json({ exam });
+  } catch (error) {
+    if (error instanceof z.ZodError) {
+      return res.status(400).json({ error: error.issues });
+    }
+    return res.status(500).json({ error: "Failed to update exam" });
+  }
+});
+
 router.get("/attempts/:attemptId", requireAuth, requireRole("INSTRUCTOR"), async (req, res) => {
   try {
     const { attemptId } = req.params;
@@ -384,25 +498,57 @@ router.get("/:examId", requireAuth, async (req, res) => {
     }
   }
 
+  const payload = isInstructor ? exam : stripExamCorrect(exam);
+  const examPayload = {
+    ...payload,
+    instructorId: exam.instructorId,
+  };
+
+  if (isInstructor) {
+    const { page, limit, skip } = parsePagination(req.query, { limit: 20 });
+    const where = { examId };
+    const [total, attempts] = await Promise.all([
+      prisma.examAttempt.count({ where }),
+      prisma.examAttempt.findMany({
+        where,
+        orderBy: [{ submittedAt: "desc" }, { startedAt: "desc" }],
+        skip,
+        take: limit,
+        select: {
+          id: true,
+          status: true,
+          score: true,
+          maxScore: true,
+          startedAt: true,
+          submittedAt: true,
+          user: { select: { id: true, name: true, email: true } },
+        },
+      }),
+    ]);
+
+    return res.json({
+      exam: examPayload,
+      attempts,
+      pagination: paginationMeta(total, page, limit),
+    });
+  }
+
   const attempts = await prisma.examAttempt.findMany({
     where: { examId, userId: req.user!.id },
     orderBy: { startedAt: "desc" },
     include: {
       answers: {
         include: {
-          question: { select: { id: true, prompt: true, type: true, points: true } },
+          question: {
+            select: { id: true, prompt: true, type: true, points: true },
+          },
         },
       },
     },
   });
 
-  const payload = isInstructor ? exam : stripExamCorrect(exam);
-
   return res.json({
-    exam: {
-      ...payload,
-      instructorId: exam.instructorId,
-    },
+    exam: examPayload,
     attempts,
   });
 });

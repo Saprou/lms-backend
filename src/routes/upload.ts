@@ -1,8 +1,5 @@
 import { Router } from "express";
 import multer from "multer";
-import { writeFile, mkdir } from "fs/promises";
-import path from "path";
-import { randomUUID } from "crypto";
 import { isCloudinaryConfigured, uploadBuffer } from "../lib/cloudinary.js";
 import { requireAuth } from "../middleware/auth.js";
 
@@ -12,26 +9,6 @@ const upload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 25 * 1024 * 1024 }, // 25MB
 });
-
-async function saveLocally(
-  file: Express.Multer.File,
-  folder: string,
-  req: { protocol: string; get: (h: string) => string | undefined }
-) {
-  const uploadsDir = path.join(process.cwd(), "uploads", folder);
-  await mkdir(uploadsDir, { recursive: true });
-  const isVideo = file.mimetype.startsWith("video/");
-  const ext = path.extname(file.originalname) || (isVideo ? ".mp4" : ".jpg");
-  const filename = `${randomUUID()}${ext}`;
-  await writeFile(path.join(uploadsDir, filename), file.buffer);
-
-  const base =
-    process.env.PUBLIC_API_URL || `${req.protocol}://${req.get("host")}`;
-  return {
-    url: `${base}/uploads/${folder}/${filename}`,
-    provider: "local" as const,
-  };
-}
 
 router.post(
   "/",
@@ -64,23 +41,33 @@ router.post(
         return res.status(400).json({ error: "Only image or video files are allowed" });
       }
 
-      if (isCloudinaryConfigured()) {
-        try {
-          const result = await uploadBuffer(
-            file.buffer,
-            folder,
-            isVideo ? "video" : "image"
-          );
-          if (result) {
-            return res.json({ url: result.url, provider: "cloudinary" });
-          }
-        } catch (cloudErr) {
-          console.error("Cloudinary upload failed, falling back to local:", cloudErr);
-        }
+      if (!isCloudinaryConfigured()) {
+        return res.status(503).json({ error: "Upload service not configured" });
       }
 
-      const local = await saveLocally(file, folder, req);
-      return res.json(local);
+      try {
+        const result = await uploadBuffer(
+          file.buffer,
+          folder,
+          isVideo ? "video" : "image"
+        );
+        if (!result) {
+          return res.status(500).json({ error: "Upload failed" });
+        }
+        return res.json({
+          url: result.url,
+          publicId: result.publicId,
+          provider: "cloudinary",
+          // Videos are authenticated — clients must use /video-url, not this url
+          delivery: isVideo ? "authenticated" : "upload",
+          // ABR (HLS/DASH) eager transforms run async; poll streamingStatus on the block
+          streamingStatus: isVideo ? "PENDING" : undefined,
+          streamingPending: isVideo ? true : undefined,
+        });
+      } catch (cloudErr) {
+        console.error("Cloudinary upload failed:", cloudErr);
+        return res.status(500).json({ error: "Upload failed" });
+      }
     } catch (error) {
       console.error("Upload error:", error);
       return res.status(500).json({ error: "Upload failed" });
