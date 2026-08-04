@@ -1,4 +1,7 @@
 import { prisma } from "./db.js";
+import { createLogger } from "./logger.js";
+
+const logger = createLogger("video-access");
 
 const ANOMALY_WINDOW_MS = 10 * 60 * 1000; // 10 minutes
 const ANOMALY_IP_THRESHOLD = 3;
@@ -44,7 +47,7 @@ export async function logVideoAccess(params: {
   distinctIps.add(params.ipAddress);
   const suspicious = distinctIps.size >= ANOMALY_IP_THRESHOLD;
 
-  const log = await prisma.videoAccessLog.create({
+  const accessLog = await prisma.videoAccessLog.create({
     data: {
       userId: params.userId,
       lessonId: params.lessonId,
@@ -57,10 +60,13 @@ export async function logVideoAccess(params: {
   });
 
   if (suspicious) {
-    console.warn(
-      `[video-access] suspicious pattern user=${params.userId} ips=${[...distinctIps].join(",")} lesson=${params.lessonId}`
-    );
+    logger.warn("suspicious multi-IP playback pattern", {
+      userId: params.userId,
+      lessonId: params.lessonId,
+      courseId: params.courseId,
+      ips: [...distinctIps],
+    });
   }
 
-  return log;
+  return accessLog;
 }

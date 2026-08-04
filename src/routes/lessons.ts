@@ -11,10 +11,12 @@ import {
   probeStreamingUrl,
   VIDEO_URL_TTL_SEC,
 } from "../lib/cloudinary.js";
+import { createLogger } from "../lib/logger.js";
 import { clientIp, logVideoAccess } from "../lib/video-access.js";
 import { requireAuth } from "../middleware/auth.js";
 
 const router = Router();
+const log = createLogger("lessons");
 const JWT_SECRET = process.env.JWT_SECRET || "change-me";
 
 async function getLessonWithCourse(lessonId: string) {
@@ -379,7 +381,7 @@ router.get("/:lessonId/video-url", requireAuth, async (req, res) => {
         "Secure video delivery is unavailable for this lesson. Re-upload the video via Cloudinary.",
     });
   } catch (error) {
-    console.error("video-url error:", error);
+    log.error("video-url error", error);
     return res.status(500).json({ error: "Failed to issue video URL" });
   }
 });
@@ -447,7 +449,7 @@ router.get("/:lessonId/video-stream", async (req, res) => {
     res.setHeader("Content-Disposition", "inline");
     createReadStream(filePath).pipe(res);
   } catch (error) {
-    console.error("video-stream error:", error);
+    log.error("video-stream error", error);
     return res.status(500).json({ error: "Stream failed" });
   }
 });
@@ -468,19 +470,38 @@ const patchSchema = z.object({
 });
 
 router.patch("/:lessonId", requireAuth, async (req, res) => {
+  const lessonId = String(req.params.lessonId);
+  const userId = req.user!.id;
+
   try {
-    const lessonId = String(req.params.lessonId);
     const lessonMeta = await prisma.lesson.findUnique({
       where: { id: lessonId },
       include: { module: { include: { course: true } } },
     });
-    if (!lessonMeta || lessonMeta.module.course.instructorId !== req.user!.id) {
+    if (!lessonMeta || lessonMeta.module.course.instructorId !== userId) {
+      log.warn("lesson update forbidden", { userId, lessonId });
       return res.status(403).json({ error: "Forbidden" });
     }
 
     const data = patchSchema.parse(req.body);
+    const updatingBlocks = data.blocks !== undefined;
+    const videoWithMedia =
+      data.blocks?.filter(
+        (b) => b.type === "VIDEO" && !!(b.mediaPublicId || b.mediaUrl)
+      ).length ?? 0;
 
-    if (data.blocks !== undefined) {
+    log.info("lesson update started", {
+      userId,
+      lessonId,
+      moduleId: lessonMeta.moduleId,
+      courseId: lessonMeta.module.courseId,
+      title: data.title ?? lessonMeta.title,
+      updatingBlocks,
+      blockCount: data.blocks?.length,
+      videoWithMedia,
+    });
+
+    if (updatingBlocks) {
       await prisma.lessonBlock.deleteMany({ where: { lessonId } });
     }
 
@@ -517,6 +538,21 @@ router.patch("/:lessonId", requireAuth, async (req, res) => {
       },
     });
 
+    log.info("lesson updated", {
+      userId,
+      lessonId: lesson.id,
+      courseId: lesson.module.course.id,
+      title: lesson.title,
+      blockCount: lesson.blocks.length,
+      blocks: lesson.blocks.map((b) => ({
+        id: b.id,
+        type: b.type,
+        hasMediaUrl: !!b.mediaUrl,
+        hasPublicId: !!b.mediaPublicId,
+        streamingStatus: b.streamingStatus,
+      })),
+    });
+
     return res.json({
       lesson: {
         ...lesson,
@@ -525,8 +561,20 @@ router.patch("/:lessonId", requireAuth, async (req, res) => {
     });
   } catch (error) {
     if (error instanceof z.ZodError) {
+      log.warn("lesson update validation failed", {
+        userId,
+        lessonId,
+        issues: error.issues,
+      });
       return res.status(400).json({ error: error.issues });
     }
+    log.error("lesson update failed", {
+      userId,
+      lessonId,
+      ...(error instanceof Error
+        ? { errName: error.name, errMessage: error.message, errStack: error.stack }
+        : { errMessage: String(error) }),
+    });
     return res.status(500).json({ error: "Failed to update lesson" });
   }
 });

@@ -4,6 +4,7 @@ import cors from "cors";
 import cookieParser from "cookie-parser";
 import path from "path";
 
+import { createLogger } from "./lib/logger.js";
 import authRouter from "./routes/auth.js";
 import coursesRouter from "./routes/courses.js";
 import modulesRouter from "./routes/modules.js";
@@ -23,6 +24,7 @@ import videoAccessRouter from "./routes/video-access.js";
 import cloudinaryWebhooksRouter from "./routes/cloudinary-webhooks.js";
 
 const app = express();
+const log = createLogger("server");
 const PORT = Number(process.env.PORT) || 4000;
 const FRONTEND_URLS = (
   process.env.FRONTEND_URL ||
@@ -81,5 +83,5 @@ app.use("/api/video-access", videoAccessRouter);
 app.use("/api/webhooks/cloudinary", cloudinaryWebhooksRouter);
 
 app.listen(PORT, () => {
-  console.log(`LMS backend listening on http://localhost:${PORT}`);
+  log.info("backend listening", { port: PORT });
 });

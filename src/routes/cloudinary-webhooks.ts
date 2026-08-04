@@ -1,7 +1,9 @@
 import { Router } from "express";
 import { prisma } from "../lib/db.js";
+import { createLogger } from "../lib/logger.js";
 
 const router = Router();
+const log = createLogger("cloudinary-webhook");
 
 /**
  * Cloudinary eager_async completion webhook.
@@ -15,6 +17,7 @@ router.post("/eager", async (req, res) => {
     typeof req.query.token === "string" ? req.query.token : undefined;
 
   if (!expected || provided !== expected) {
+    log.warn("eager webhook unauthorized");
     return res.status(401).json({ error: "Unauthorized" });
   }
 
@@ -26,6 +29,7 @@ router.post("/eager", async (req, res) => {
     const publicId = String(body.public_id ?? body.publicId ?? "").trim();
 
     if (!publicId) {
+      log.warn("eager webhook missing public_id", { notificationType });
       return res.status(400).json({ error: "Missing public_id" });
     }
 
@@ -36,6 +40,7 @@ router.post("/eager", async (req, res) => {
       body.eager != null;
 
     if (!isEager) {
+      log.debug("eager webhook ignored", { publicId, notificationType });
       return res.json({ ok: true, ignored: true });
     }
 
@@ -75,13 +80,22 @@ router.post("/eager", async (req, res) => {
           },
     });
 
+    const status = failed ? "FAILED" : "READY";
+    log.info("eager webhook processed", {
+      publicId,
+      notificationType: notificationType || "eager",
+      status,
+      blocksUpdated: updated.count,
+      batchId: body.batch_id ?? null,
+    });
+
     return res.json({
       ok: true,
       updated: updated.count,
-      status: failed ? "FAILED" : "READY",
+      status,
     });
   } catch (error) {
-    console.error("cloudinary eager webhook error:", error);
+    log.error("eager webhook failed", error);
     return res.status(500).json({ error: "Webhook processing failed" });
   }
 });

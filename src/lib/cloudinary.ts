@@ -1,4 +1,7 @@
 import { v2 as cloudinary } from "cloudinary";
+import { createLogger } from "./logger.js";
+
+const log = createLogger("cloudinary");
 
 const configured =
   !!process.env.CLOUDINARY_CLOUD_NAME &&
@@ -71,16 +74,31 @@ export async function uploadBuffer(
   resourceType: "image" | "video" | "auto" = "auto"
 ): Promise<UploadBufferResult | null> {
   if (!configured) {
+    log.warn("uploadBuffer skipped — Cloudinary not configured", {
+      folder,
+      resourceType,
+      sizeBytes: buffer.length,
+    });
     return null;
   }
 
   const isVideo = resourceType === "video";
   const notificationUrl = isVideo ? eagerNotificationUrl() : undefined;
+  const cloudFolder = `lms/${process.env.APP_NAME}/${folder}`;
+  const startedAt = Date.now();
+
+  log.debug("uploadBuffer starting", {
+    folder: cloudFolder,
+    resourceType,
+    sizeBytes: buffer.length,
+    eagerAsync: isVideo,
+    hasWebhook: !!notificationUrl,
+  });
 
   return new Promise<UploadBufferResult>((resolve, reject) => {
     const stream = cloudinary.uploader.upload_stream(
       {
-        folder: `lms/${process.env.APP_NAME}/${folder}`,
+        folder: cloudFolder,
         resource_type: resourceType,
         // Videos use authenticated delivery — unsigned/public URLs will not work.
         ...(isVideo
@@ -100,9 +118,24 @@ export async function uploadBuffer(
             typeof error === "object" && error && "message" in error
               ? String((error as { message: unknown }).message)
               : "Cloudinary upload failed";
+          log.error("uploadBuffer failed", {
+            folder: cloudFolder,
+            resourceType,
+            sizeBytes: buffer.length,
+            durationMs: Date.now() - startedAt,
+            errMessage: message,
+          });
           reject(new Error(message));
           return;
         }
+        log.debug("uploadBuffer complete", {
+          folder: cloudFolder,
+          resourceType,
+          publicId: result.public_id,
+          sizeBytes: buffer.length,
+          durationMs: Date.now() - startedAt,
+          streamingPending: isVideo,
+        });
         resolve({
           url: result.secure_url,
           publicId: result.public_id,
